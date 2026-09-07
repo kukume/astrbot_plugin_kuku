@@ -14,6 +14,12 @@
     "type": "string",
     "default": "https://api.openai.com/v1"
   },
+  "eleme_api_base": {
+    "description": "饿了么 EdgeOne API Base URL",
+    "type": "string",
+    "hint": "例如 https://your-domain.example，不要末尾斜杠",
+    "default": ""
+  },
   "openai_image_model": {
     "description": "OpenAI 图片模型",
     "type": "string",

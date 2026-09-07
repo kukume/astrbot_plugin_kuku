@@ -14,6 +14,7 @@ from ..logic.baidu_logic import BaiduLogic
 from ..logic.bilibili_logic import BiliBiliLogic
 from ..logic.douyu_logic import DouYuLogic
 from ..logic.ecloud_logic import ECloudLogic
+from ..logic.eleme_logic import ElemeLogic
 from ..logic.huya_logic import HuYaLogic
 from ..logic.kugou_logic import KuGouLogic
 from ..logic.mihoyo_logic import MiHoYoLogic
@@ -36,6 +37,7 @@ _PLATFORMS: list[tuple[str, str]] = [
     ("smZdm", "什么值得买"),
     ("eCloud", "天翼云盘"),
     ("huYa", "虎牙"),
+    ("eleme", "饿了么"),
 ]
 
 _METHODS: dict[str, list[tuple[str, str]]] = {
@@ -59,6 +61,7 @@ _METHODS: dict[str, list[tuple[str, str]]] = {
     ],
     "eCloud": [("password", "使用密码登录")],
     "huYa": [("qr", "使用虎牙APP扫码登录")],
+    "eleme": [("sms", "使用手机验证码登录")],
 }
 
 _CANCEL = {"取消", "cancel", "/取消"}
@@ -210,6 +213,10 @@ async def _handle(
         if state["platform"] == "netEase":
             result = await NetEaseLogic.login_by_sms(state["netease"], text)
             await _send_result(evt, {"cookie": result.cookie})
+        elif state["platform"] == "eleme":
+            await evt.send(evt.plain_result("正在登录，可能需要几十秒…"))
+            result = await ElemeLogic.login_by_sms(state["eleme"], text)
+            await _send_result(evt, {"cookie": result.cookie})
         else:
             result = await KuGouLogic.verify_code(state["phone"], text, state["mid"])
             await _send_result(
@@ -241,7 +248,12 @@ async def _start_method(
         return
     if method == "sms":
         state["step"] = "phone"
-        prompt = "请发送网易云登录的手机号" if platform == "netEase" else "请发送酷狗登录的手机号"
+        if platform == "netEase":
+            prompt = "请发送网易云登录的手机号"
+        elif platform == "eleme":
+            prompt = "请发送饿了么登录的手机号"
+        else:
+            prompt = "请发送酷狗登录的手机号"
         await evt.send(evt.plain_result(prompt))
         controller.keep(timeout=180, reset_timeout=True)
         return
@@ -381,6 +393,14 @@ async def _finish_phone(
         state["step"] = "code"
         state["netease"] = session
         await evt.send(evt.plain_result("请发送网易云登录的验证码"))
+        controller.keep(timeout=180, reset_timeout=True)
+        return
+    if state["platform"] == "eleme":
+        await evt.send(evt.plain_result("正在发送验证码，可能需要几十秒…"))
+        session = await ElemeLogic.send_code(phone)
+        state["step"] = "code"
+        state["eleme"] = session
+        await evt.send(evt.plain_result("请发送饿了么登录的验证码"))
         controller.keep(timeout=180, reset_timeout=True)
         return
     mid = KuGouLogic.mid()
