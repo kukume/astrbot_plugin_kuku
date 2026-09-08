@@ -1,23 +1,23 @@
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import re
 import time
 from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
-from urllib.parse import quote
+from urllib.parse import urlencode
 from zoneinfo import ZoneInfo
 
 from ..utils.function_utils import run_ffmpeg, segments_download
-from ..utils.http_client import http_client
+from ..utils.http_client import DEFAULT_UA, curl_session, http_client
 from ..utils.login_utils import (
     QrcodeExpireException,
     QrcodeNotScannedException,
     QrcodeScannedException,
     render_set_cookie,
 )
-from ..utils.regex_utils import extract
 
 
 @dataclass
@@ -39,8 +39,52 @@ MIXIN_KEY_ENC_TAB = [
 ]
 
 
+_BV_RE = re.compile(r"BV[A-Za-z0-9]{10}")
+_WBI_STRIP = str.maketrans("", "", "!'()*")
+# 未登录试看最高 1080P；112/120/127 需要登录或大会员
+_UNLOGIN_QN = 80
+_AVC_CODECID = 7
+
+
 def _md5(text: str) -> str:
     return hashlib.md5(text.encode("utf-8")).hexdigest()
+
+
+def _bili_headers(referer: str = "https://www.bilibili.com/") -> dict[str, str]:
+    return {
+        "Accept": "application/json, text/plain, */*",
+        "Accept-Language": "zh-CN,zh;q=0.9",
+        "Origin": "https://www.bilibili.com",
+        "Referer": referer,
+    }
+
+
+def _json_or_error(resp, what: str) -> dict:
+    if resp.status_code != 200:
+        raise RuntimeError(f"{what}失败：{resp.status_code}")
+    payload = resp.json()
+    if not isinstance(payload, dict):
+        raise RuntimeError(f"{what}失败：返回异常")
+    if int(payload.get("code") or 0) != 0:
+        raise RuntimeError(payload.get("message") or f"{what}失败：{payload.get('code')}")
+    data = payload.get("data")
+    if not isinstance(data, dict):
+        raise RuntimeError(f"{what}失败：未获取到内容")
+    return data
+
+
+def _stream_url(item: dict) -> str:
+    return str(item.get("baseUrl") or item.get("base_url") or "")
+
+
+def _best_stream(items: list[dict], prefer_avc: bool = False) -> dict:
+    def key(item: dict) -> tuple[int, int, int]:
+        qn = int(item.get("id") or 0)
+        avc = 1 if prefer_avc and int(item.get("codecid") or 0) == _AVC_CODECID else 0
+        bw = int(item.get("bandwidth") or 0)
+        return (qn, avc, bw)
+
+    return max(items, key=key)
 
 
 class Wbi:
@@ -49,26 +93,54 @@ class Wbi:
     _day = -1
 
     @classmethod
-    async def enc(cls, params: dict[str, object]) -> str:
+    def enc(cls, session, params: dict[str, object]) -> str:
         try:
             now_day = datetime.now(ZoneInfo("Asia/Shanghai")).day
         except Exception:
             # Windows 未安装 tzdata 时 ZoneInfo 会失败
             now_day = datetime.now().day
         if not cls._img or not cls._sub or now_day != cls._day:
-            data = (await http_client.get("https://api.bilibili.com/x/web-interface/nav", follow_redirects=True)).json()
-            wbi = data["data"]["wbi_img"]
-            cls._img = wbi["img_url"].split("/")[-1].removesuffix(".png")
-            cls._sub = wbi["sub_url"].split("/")[-1].removesuffix(".png")
+            resp = session.get(
+                "https://api.bilibili.com/x/web-interface/nav",
+                headers=_bili_headers(),
+                timeout=30,
+            )
+            if resp.status_code != 200:
+                raise RuntimeError(f"获取 Wbi 密钥失败：{resp.status_code}")
+            payload = resp.json()
+            wbi = ((payload or {}).get("data") or {}).get("wbi_img") or {}
+            img_url = str(wbi.get("img_url") or "")
+            sub_url = str(wbi.get("sub_url") or "")
+            if not img_url or not sub_url:
+                raise RuntimeError("获取 Wbi 密钥失败")
+            cls._img = img_url.split("/")[-1].removesuffix(".png")
+            cls._sub = sub_url.split("/")[-1].removesuffix(".png")
             cls._day = now_day
         raw = cls._img + cls._sub
         mixin = "".join(raw[i] for i in MIXIN_KEY_ENC_TAB)[:32]
         mutable = dict(params)
         mutable["wts"] = mutable.get("wts") or int(time.time())
-        sorted_items = sorted(mutable.items(), key=lambda x: x[0])
-        query = "&".join(f"{quote(str(k))}={quote(str(v))}" for k, v in sorted_items)
+        filtered = {
+            str(k): str(v).translate(_WBI_STRIP)
+            for k, v in sorted(mutable.items(), key=lambda x: str(x[0]))
+        }
+        query = urlencode(filtered)
         w_rid = _md5(query + mixin)
         return f"{query}&w_rid={w_rid}"
+
+
+@dataclass
+class _PlayInfo:
+    title: str
+    desc: str
+    pic: str
+    owner_name: str
+    owner_mid: str
+    owner_face: str
+    bv_id: str
+    html_url: str
+    video_url: str | None
+    audio_url: str | None
 
 
 class BiliBiliLogic:
@@ -76,96 +148,147 @@ class BiliBiliLogic:
     _tmp.mkdir(parents=True, exist_ok=True)
 
     @classmethod
-    async def video_by_bv_id(cls, param: str) -> BiliBiliVideo:
-        bv_regex = re.compile(r"BV[A-Za-z0-9]{10}")
-        match = bv_regex.search(param)
-        bv_id = match.group(0) if match else None
-        if bv_id is None:
-            short = re.search(r"https://b23\.tv/[a-zA-Z0-9]+", param)
-            if short:
-                response = await http_client.get(short.group(0), follow_redirects=False)
-                if response.status_code in (301, 302, 303, 307, 308):
-                    location = response.headers.get("Location", "")
-                    m2 = bv_regex.search(location)
-                    bv_id = m2.group(0) if m2 else None
-        if not bv_id:
+    def _resolve_bvid(cls, session, param: str) -> str:
+        match = _BV_RE.search(param)
+        if match:
+            return match.group(0)
+        short = re.search(r"https://b23\.tv/[a-zA-Z0-9]+", param)
+        if not short:
             raise RuntimeError("not found bvId")
+        resp = session.get(short.group(0), allow_redirects=True, timeout=30)
+        found = _BV_RE.search(str(getattr(resp, "url", "") or ""))
+        if found:
+            return found.group(0)
+        loc = resp.headers.get("Location") or ""
+        found = _BV_RE.search(loc) or _BV_RE.search(resp.text or "")
+        if found:
+            return found.group(0)
+        raise RuntimeError("not found bvId")
 
-        html_url = f"https://www.bilibili.com/video/{bv_id}/"
-        response = await http_client.get(
-            html_url,
-            headers={"User-Agent": "Reqable/2.30.3"},
-            follow_redirects=True,
-        )
-        if response.status_code != 200:
-            raise RuntimeError(f"错误：{response.status_code}")
-
-        html = response.text
-        buvid3 = response.cookies.get("buvid3")
-        state_raw = extract(html, "window.__INITIAL_STATE__=", ";(")
-        if not state_raw:
-            raise RuntimeError("未获取到内容")
-        import json
-
-        state = json.loads(state_raw)
-        aid = state["aid"]
-        bv_id = state["bvid"]
-        cid = state["cid"]
-        t = int(time.time())
-        session = _md5(f"{buvid3 or ''}{t}")
-        video_data = state["videoData"]
-        title = video_data["title"]
-        desc = video_data["desc"]
-        pic = video_data["pic"]
-        owner_name = video_data["owner"]["name"]
-        owner_mid = str(video_data["owner"]["mid"])
-        face = video_data["owner"]["face"]
-
-        match_path = cls._tmp / f"{bv_id}output.mp4"
-        if match_path.exists():
-            return BiliBiliVideo(title, desc, pic, owner_name, owner_mid, face, match_path)
-
-        url_params = await Wbi.enc(
-            {
-                "avid": aid,
-                "bvid": bv_id,
-                "cid": cid,
-                "qn": 80,
-                "fnver": 0,
-                "fnval": 4048,
-                "fourk": 1,
-                "gaia_source": "",
-                "from_client": "BROWSER",
-                "is_main_page": "true",
-                "need_fragment": "false",
-                "isGaiaAvoided": "false",
-                "session": session,
-                "try_look": 1,
-                "web_location": 1315873,
-                "wts": t,
-            }
-        )
-        video_json = (
-            await http_client.get(
-                f"https://api.bilibili.com/x/player/wbi/playurl?{url_params}",
-                headers={"User-Agent": "Reqable/2.30.3"},
-                follow_redirects=True,
+    @classmethod
+    def _ensure_buvid(cls, session) -> str:
+        try:
+            data = _json_or_error(
+                session.get(
+                    "https://api.bilibili.com/x/frontend/finger/spi",
+                    headers=_bili_headers(),
+                    timeout=30,
+                ),
+                "获取 buvid",
             )
-        ).json()
-        video_url = video_json["data"]["dash"]["video"][0]["baseUrl"]
-        audio_url = video_json["data"]["dash"]["audio"][0]["baseUrl"]
+        except Exception:
+            return ""
+        buvid3 = str(data.get("b_3") or "")
+        buvid4 = str(data.get("b_4") or "")
+        if buvid3:
+            session.cookies.set("buvid3", buvid3)
+        if buvid4:
+            session.cookies.set("buvid4", buvid4)
+        return buvid3
 
-        video_file = cls._tmp / f"{bv_id}.mp4"
-        await segments_download(video_file, video_url, headers={"Referer": html_url})
-        audio_file = cls._tmp / f"{bv_id}.m4a"
+    @classmethod
+    def _play_info(cls, param: str) -> _PlayInfo:
+        with curl_session() as session:
+            bv_id = cls._resolve_bvid(session, param)
+            html_url = f"https://www.bilibili.com/video/{bv_id}/"
+            headers = _bili_headers(html_url)
+            buvid3 = cls._ensure_buvid(session)
+
+            view = _json_or_error(
+                session.get(
+                    f"https://api.bilibili.com/x/web-interface/wbi/view?{Wbi.enc(session, {'bvid': bv_id})}",
+                    headers=headers,
+                    timeout=30,
+                ),
+                "获取视频信息",
+            )
+            aid = view["aid"]
+            bv_id = str(view.get("bvid") or bv_id)
+            cid = view["cid"]
+            owner = view.get("owner") or {}
+            html_url = f"https://www.bilibili.com/video/{bv_id}/"
+            match_path = cls._tmp / f"{bv_id}output.mp4"
+            meta = _PlayInfo(
+                title=str(view.get("title") or ""),
+                desc=str(view.get("desc") or ""),
+                pic=str(view.get("pic") or ""),
+                owner_name=str(owner.get("name") or ""),
+                owner_mid=str(owner.get("mid") or ""),
+                owner_face=str(owner.get("face") or ""),
+                bv_id=bv_id,
+                html_url=html_url,
+                video_url=None,
+                audio_url=None,
+            )
+            if match_path.exists():
+                return meta
+
+            t = int(time.time())
+            play = _json_or_error(
+                session.get(
+                    "https://api.bilibili.com/x/player/wbi/playurl?"
+                    + Wbi.enc(
+                        session,
+                        {
+                            "avid": aid,
+                            "bvid": bv_id,
+                            "cid": cid,
+                            "qn": _UNLOGIN_QN,
+                            "fnver": 0,
+                            "fnval": 4048,
+                            "fourk": 1,
+                            "gaia_source": "",
+                            "from_client": "BROWSER",
+                            "is_main_page": "true",
+                            "need_fragment": "false",
+                            "isGaiaAvoided": "false",
+                            "session": _md5(f"{buvid3}{t}"),
+                            "try_look": 1,
+                            "web_location": 1315873,
+                            "wts": t,
+                        },
+                    ),
+                    headers=headers,
+                    timeout=30,
+                ),
+                "获取播放地址",
+            )
+            dash = play.get("dash") or {}
+            videos = dash.get("video") or []
+            audios = dash.get("audio") or []
+            if not videos or not audios:
+                raise RuntimeError("未获取到播放地址")
+            video_url = _stream_url(_best_stream(videos, prefer_avc=True))
+            audio_url = _stream_url(_best_stream(audios))
+            if not video_url or not audio_url:
+                raise RuntimeError("未获取到播放地址")
+            meta.video_url = video_url
+            meta.audio_url = audio_url
+            return meta
+
+    @classmethod
+    async def video_by_bv_id(cls, param: str) -> BiliBiliVideo:
+        info = await asyncio.to_thread(cls._play_info, param)
+        output_path = cls._tmp / f"{info.bv_id}output.mp4"
+        if output_path.exists():
+            return BiliBiliVideo(
+                info.title, info.desc, info.pic, info.owner_name, info.owner_mid, info.owner_face, output_path
+            )
+        if not info.video_url or not info.audio_url:
+            raise RuntimeError("未获取到播放地址")
+
+        dl_headers = {"Referer": info.html_url, "User-Agent": DEFAULT_UA}
+        video_file = cls._tmp / f"{info.bv_id}.mp4"
+        await segments_download(video_file, info.video_url, headers=dl_headers)
+        audio_file = cls._tmp / f"{info.bv_id}.m4a"
         audio_resp = await http_client.get(
-            audio_url,
-            headers={"Referer": html_url},
+            info.audio_url,
+            headers=dl_headers,
             follow_redirects=True,
         )
+        audio_resp.raise_for_status()
         audio_file.write_bytes(audio_resp.content)
 
-        output_path = cls._tmp / f"{bv_id}output.mp4"
         if output_path.exists():
             output_path.unlink()
         try:
@@ -187,7 +310,9 @@ class BiliBiliLogic:
         finally:
             video_file.unlink(missing_ok=True)
             audio_file.unlink(missing_ok=True)
-        return BiliBiliVideo(title, desc, pic, owner_name, owner_mid, face, output_path)
+        return BiliBiliVideo(
+            info.title, info.desc, info.pic, info.owner_name, info.owner_mid, info.owner_face, output_path
+        )
 
     @classmethod
     async def login_by_qr1(cls) -> BiliBiliQrcode:
