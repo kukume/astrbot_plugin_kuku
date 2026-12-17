@@ -2,11 +2,12 @@ from __future__ import annotations
 
 import time
 from dataclasses import dataclass
-from pathlib import Path
+
+from .paths import CACHE_DIR
 
 PSL_URL = "https://publicsuffix.org/list/public_suffix_list.dat"
 _CACHE_TTL_SECONDS = 7 * 24 * 3600
-_CACHE_FILE = Path(__file__).resolve().parent.parent / "cache" / "public_suffix_list.dat"
+_CACHE_FILE = CACHE_DIR / "public_suffix_list.dat"
 
 
 @dataclass(frozen=True)
@@ -93,9 +94,9 @@ def parse_psl(text: str) -> PublicSuffixList:
 
 
 def _download_psl() -> str:
-    from .config_holder import get_socks_proxy_url
-
     import httpx
+
+    from .config import get_socks_proxy_url
 
     kwargs: dict = {
         "timeout": 30.0,
@@ -128,11 +129,7 @@ def _write_cache_file(text: str) -> None:
 def load_psl(force_refresh: bool = False) -> PublicSuffixList:
     global _psl, _psl_loaded_at
     now = time.time()
-    if (
-        not force_refresh
-        and _psl is not None
-        and now - _psl_loaded_at < _CACHE_TTL_SECONDS
-    ):
+    if not force_refresh and _psl is not None and now - _psl_loaded_at < _CACHE_TTL_SECONDS:
         return _psl
 
     text = None if force_refresh else _read_cache_file()

@@ -1,7 +1,8 @@
 from __future__ import annotations
 
-from cachetools import TTLCache
 from typing import Any, Generic, TypeVar
+
+from cachetools import TTLCache
 
 K = TypeVar("K")
 V = TypeVar("V")

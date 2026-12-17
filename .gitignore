@@ -9,3 +9,6 @@ venv/
 .venv/
 env/
 .env/
+.tools/
+.ruff_cache/
+.omp/

@@ -1,10 +1,10 @@
 name: astrbot_plugin_kuku
 display_name: kuku
-desc: kuku
+desc: 多平台内容解析、帖子截图、视频下载与实用查询工具
 version: 1.0.0
 author: kuku
 repo: https://github.com/kukume/astrbot_plugin_kuku
-short_desc: 工具
+short_desc: 内容解析与实用工具
 support_platforms:
   - aiocqhttp
   - qq_official

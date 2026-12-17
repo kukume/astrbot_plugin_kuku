@@ -14,12 +14,6 @@
     "type": "string",
     "default": "https://api.openai.com/v1"
   },
-  "eleme_api_base": {
-    "description": "饿了么 EdgeOne API Base URL",
-    "type": "string",
-    "hint": "例如 https://your-domain.example，不要末尾斜杠",
-    "default": ""
-  },
   "openai_image_model": {
     "description": "OpenAI 图片模型",
     "type": "string",
@@ -66,5 +60,151 @@
     "type": "int",
     "hint": "例如 1080",
     "default": 0
+  },
+  "post_card_theme": {
+    "description": "帖子卡片主题",
+    "type": "string",
+    "options": ["paper", "midnight"],
+    "default": "paper"
+  },
+  "post_card_width": {
+    "description": "帖子卡片宽度（逻辑像素）",
+    "type": "int",
+    "hint": "640–1200，图片像素宽度为此值乘以输出倍率。",
+    "default": 860
+  },
+  "post_card_scale": {
+    "description": "帖子卡片输出倍率",
+    "type": "int",
+    "hint": "1 或 2，倍率越大图片越清晰。",
+    "default": 2
+  },
+  "post_card_max_comments": {
+    "description": "帖子卡片最多显示的主评论数",
+    "type": "int",
+    "hint": "1–10，每条主评论最多显示两条楼中楼。",
+    "default": 10
+  },
+  "ignore_unknown_slash_command": {
+    "description": "静默忽略未命中的 / 指令",
+    "type": "bool",
+    "hint": "开启后，以 / 开头但未命中任何已注册指令的消息会被直接无视，不再转交 LLM 回复。",
+    "default": true
+  },
+  "command_permissions": {
+    "description": "指令权限",
+    "type": "object",
+    "hint": "为每条指令单独设置权限；未列出的指令默认 member（所有人可用）",
+    "items": {
+      "xhh": {
+        "description": "小黑盒解析",
+        "type": "string",
+        "options": ["member", "admin", "group_admin", "shared_group_admin"],
+        "default": "member"
+      },
+      "xhs": {
+        "description": "小红书解析",
+        "type": "string",
+        "options": ["member", "admin", "group_admin", "shared_group_admin"],
+        "default": "member"
+      },
+      "x": {
+        "description": "X / Twitter 推文解析",
+        "type": "string",
+        "options": ["member", "admin", "group_admin", "shared_group_admin"],
+        "default": "member"
+      },
+      "ns": {
+        "description": "NodeSeek 帖子截图",
+        "type": "string",
+        "options": ["member", "admin", "group_admin", "shared_group_admin"],
+        "default": "member"
+      },
+      "ld": {
+        "description": "Linux.do 帖子截图",
+        "type": "string",
+        "options": ["member", "admin", "group_admin", "shared_group_admin"],
+        "default": "member"
+      },
+      "v2ex": {
+        "description": "V2EX 帖子截图",
+        "type": "string",
+        "options": ["member", "admin", "group_admin", "shared_group_admin"],
+        "default": "member"
+      },
+      "bv": {
+        "description": "B 站视频下载",
+        "type": "string",
+        "options": ["member", "admin", "group_admin", "shared_group_admin"],
+        "default": "member"
+      },
+      "dy": {
+        "description": "抖音视频下载",
+        "type": "string",
+        "options": ["member", "admin", "group_admin", "shared_group_admin"],
+        "default": "member"
+      },
+      "epic": {
+        "description": "Epic 免费游戏",
+        "type": "string",
+        "options": ["member", "admin", "group_admin", "shared_group_admin"],
+        "default": "member"
+      },
+      "rate": {
+        "description": "Visa / Mastercard 汇率查询",
+        "type": "string",
+        "options": ["member", "admin", "group_admin", "shared_group_admin"],
+        "default": "member"
+      },
+      "bin": {
+        "description": "银行卡 BIN 查询",
+        "type": "string",
+        "options": ["member", "admin", "group_admin", "shared_group_admin"],
+        "default": "member"
+      },
+      "bgp": {
+        "description": "BGP 路径图",
+        "type": "string",
+        "options": ["member", "admin", "group_admin", "shared_group_admin"],
+        "default": "member"
+      },
+      "icp": {
+        "description": "ICP 备案查询",
+        "type": "string",
+        "options": ["member", "admin", "group_admin", "shared_group_admin"],
+        "default": "member"
+      },
+      "whois": {
+        "description": "域名 Whois 查询",
+        "type": "string",
+        "options": ["member", "admin", "group_admin", "shared_group_admin"],
+        "default": "member"
+      },
+      "ygo": {
+        "description": "游戏王查卡",
+        "type": "string",
+        "options": ["member", "admin", "group_admin", "shared_group_admin"],
+        "default": "member"
+      },
+      "my": {
+        "description": "摸鱼日历",
+        "type": "string",
+        "options": ["member", "admin", "group_admin", "shared_group_admin"],
+        "default": "member"
+      },
+      "world": {
+        "description": "每日早报",
+        "type": "string",
+        "options": ["member", "admin", "group_admin", "shared_group_admin"],
+        "default": "member"
+      },
+      "st": {
+        "description": "随机图片",
+        "type": "string",
+        "options": ["member", "admin", "group_admin", "shared_group_admin"],
+        "default": "member"
+      }
+    },
+    "default": {}
   }
 }
